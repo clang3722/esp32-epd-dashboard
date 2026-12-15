@@ -1,0 +1,9 @@
+build/
+*.elf
+*.map
+*.o
+*.a
+*.d
+__pycache__/
+.DS_Store
+!release/*.bin
