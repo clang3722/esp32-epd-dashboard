@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.3 (2026-12-16)
+
+- 修复断网走时慢：用 millis() 外推时钟并以 NTP/kernel time 重新锚定
+  - 断网期间时间按 millis 走（比内部 RTC 慢走可靠）
+  - NTP 同步完成（sntp_get_sync_status == COMPLETED）或系统时间跳变 >2s 时重新锚定基准
+  - loadState 恢复 epoch 后也建立基准
+- 固件版本号升至 v1.0.3
+
 ## v1.0.2 (2026-12-15)
 
 - 删除未使用的 fetchNews()（RSS 请求，无超时且无人调用）
