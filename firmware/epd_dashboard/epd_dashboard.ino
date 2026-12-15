@@ -16,6 +16,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <esp_sntp.h>
 #include <Preferences.h>
 #include "bigfont.h"
 #include "cnfont.h"
@@ -38,6 +39,7 @@ const uint32_t AP_MS = 15UL * 60000UL;
 WebServer server(80);
 Preferences prefs;
 bool colonOn = true;
+bool ntpDone = false;
 char descBuf[16] = "";
 int lastRefreshMin=-1; String ip="--"; char ssid[40]="";
 float tNow=NAN, tFeel=NAN, tMax=NAN, tMin=NAN, hum=NAN, wind=NAN;
@@ -127,7 +129,6 @@ void loadState(){
 void fetchWeather(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[400];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto",LAT,LON);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("w http %d\n",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull()){tNow=cu["temperature_2m"]|NAN;hum=cu["relative_humidity_2m"]|NAN;tFeel=cu["apparent_temperature"]|NAN;wind=cu["wind_speed_10m"]|NAN;int wc=cu["weather_code"]|(-1);if(wc>=0)desc=wcName(wc);}JsonObject dy=d["daily"];if(!dy.isNull()){tMax=dy["temperature_2m_max"][0].as<float>();tMin=dy["temperature_2m_min"][0].as<float>();const char* sr=dy["sunrise"][0];const char* ss=dy["sunset"][0];if(sr&&ss){strncpy(sunrise,sr+11,5);sunrise[5]=0;strncpy(sunset,ss+11,5);sunset[5]=0;}}}}http.end();}
 void fetchAir(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[200];snprintf(url,sizeof(url),"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.2f&longitude=%.2f&current=pm2_5",LAT,LON);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("air http %d\n",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull())pm25=cu["pm2_5"].as<float>();}}http.end();}
 
-void fetchNews(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;http.begin(c,"https://feeds.bbci.co.uk/news/world/rss.xml");int code=http.GET();if(code==200){String b=http.getString();int p=b.indexOf("<title>");p=b.indexOf("<title>",p+7);if(p>0){int e=b.indexOf("</title>",p);newsTitle=b.substring(p+7,e);newsTitle.replace("&amp;","&");newsTitle.replace("&#39;","'");}}http.end();}
 
 
 // ---- 农历 / 节气 ----
@@ -369,5 +370,6 @@ void loop(){
   if(wifiOk&&millis()-lastWeather>=900000){lastWeather=millis();fetchWeather();fetchAir();saveState();drawScreen();}
   static uint32_t lastNtp=0;
   if(wifiOk&&millis()-lastNtp>=600000){lastNtp=millis();configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");}
+  if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){ if(!ntpDone){ntpDone=true;Serial.println("ntp synced");} } else { ntpDone=false; }
   delay(50);
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.2 (2026-12-15)
+
+- 删除未使用的 fetchNews()（RSS 请求，无超时且无人调用）
+- 加入 SNTP 同步状态确认（sntp_get_sync_status == COMPLETED 才视为校时成功）
+- release/epd_dashboard_v1.0.2.bin 为本次构建，SHA-256 见 release notes
+
 ## v1.0.1 (2026-12-15)
 
 - 首次刷新改用快速 LUT（不再走反色的 OTP 全刷），开机不会先黑底 1 分钟
