@@ -18,6 +18,12 @@
 
 ---
 
+## 实拍
+
+![正面](docs/images/hardware-front.jpg)
+
+![背面](docs/images/hardware-back.jpg)
+
 ## 硬件
 
 | 项目 | 型号 / 说明 |

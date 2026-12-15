@@ -4,7 +4,9 @@
 
 - 删除未使用的 fetchNews()（RSS 请求，无超时且无人调用）
 - 加入 SNTP 同步状态确认（sntp_get_sync_status == COMPLETED 才视为校时成功）
-- release/epd_dashboard_v1.0.2.bin 为本次构建，SHA-256 见 release notes
+- 网页新增 `/about` 关于页：固件版本、编译时间、芯片/CPU/Flash/SDK/核心库/空闲内存/MAC/WiFi/热点/NTP/运行时间/上次刷新
+- 首页增加「关于本机」入口
+- release/epd_dashboard_v1.0.2.bin 覆盖为包含关于页的构建
 
 ## v1.0.1 (2026-12-15)
 
