@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.4 (2026-12-16)
+
+- OTA 上传期间静默：暂停 STA 扫描与屏幕刷新，loop delay 降至 1ms，避免上传被打断
+- 热点有客户端连着时（softAPgetStationNum>0）不主动发起 STA 扫描，避免抢占射频导致连接重置
+- 关闭 WiFi 省电（WiFi.setSleep(false)）降低局域网延迟
+
 ## v1.0.3 (2026-12-16)
 
 - 修复断网走时慢：用 millis() 外推时钟并以 NTP/kernel time 重新锚定

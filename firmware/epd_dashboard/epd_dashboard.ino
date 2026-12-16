@@ -24,7 +24,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.0.3"
+#define FW_VERSION "v1.0.4"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -42,6 +42,7 @@ WebServer server(80);
 Preferences prefs;
 bool colonOn = true;
 bool ntpDone = false;
+bool otaBusy = false;
 char descBuf[16] = "";
 int lastRefreshMin=-1; String ip="--"; char ssid[40]="";
 float tNow=NAN, tFeel=NAN, tMax=NAN, tMin=NAN, hum=NAN, wind=NAN;
@@ -100,6 +101,7 @@ void connectWiFi(){
   wifiOk=false; wifiTryIdx=0; wifiTrying=false; wifiStartNext();
 }
 void wifiTick(){
+  if(otaBusy) return;
   if(WiFi.status()==WL_CONNECTED){
     if(!wifiOk){
       wifiOk=true; ip=WiFi.localIP().toString(); rssi=WiFi.RSSI();
@@ -110,6 +112,7 @@ void wifiTick(){
   }
   if(wifiOk){ wifiOk=false; if(apOn) WiFi.mode(WIFI_AP_STA); }
   if(!wifiTrying || millis()-wifiTryStart>15000){
+    if(apOn && WiFi.softAPgetStationNum()>0) return;
     wifiTrying=false; wifiTryIdx++;
     if(wifiTryIdx>=wifiTotal()) wifiTryIdx=0;
     wifiStartNext();
@@ -299,6 +302,7 @@ void drawScreen(){
 void setup(){
   Serial.begin(115200);delay(500);Serial.println("=== EPD CN full ===");
   epd.begin();
+  WiFi.setSleep(false);
   prefs.begin("epd",false);
   loadState();
   startAP();
@@ -319,16 +323,20 @@ void setup(){
   server.on("/update", HTTP_POST, [](){
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
+    otaBusy = false;
     delay(1000);
     ESP.restart();
   }, [](){
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+      otaBusy = true;
       Update.begin(UPDATE_SIZE_UNKNOWN);
     } else if (upload.status == UPLOAD_FILE_WRITE) {
       Update.write(upload.buf, upload.currentSize);
     } else if (upload.status == UPLOAD_FILE_END) {
       Update.end(true);
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+      otaBusy = false;
     }
   });
   server.on("/wifi", HTTP_GET, [](){
@@ -391,15 +399,15 @@ void loop(){
   static bool wifiWasOk=false;
   if (wifiOk && !wifiWasOk){ wifiWasOk=true; fetchWeather(); fetchAir(); saveState(); drawScreen(); }
   if (!wifiOk) wifiWasOk=false;
-  if (timeOk()) {
+  if (!otaBusy && timeOk()) {
     time_t now = nowEpoch(); struct tm t; localtime_r(&now, &t);
     int bucket = t.tm_min * 12 + t.tm_sec / 5;
     if (bucket != lastRefreshMin) { lastRefreshMin = bucket; colonOn = ((t.tm_sec / 5) % 2 == 0); drawScreen(); }
   } else if (millis() - lastScreen >= 60000) { lastScreen = millis(); drawScreen(); }
-  if(wifiOk&&millis()-lastWeather>=900000){lastWeather=millis();fetchWeather();fetchAir();saveState();drawScreen();}
+  if(!otaBusy && wifiOk && millis()-lastWeather>=900000){lastWeather=millis();fetchWeather();fetchAir();saveState();drawScreen();}
   static uint32_t lastNtp=0;
   if(wifiOk&&millis()-lastNtp>=600000){lastNtp=millis();configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");}
   if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){ if(!ntpDone){ntpDone=true;syncClockBase();Serial.println("ntp synced");} } else { ntpDone=false; }
   { time_t sys=time(nullptr); long d=(long)(sys - nowEpoch()); if(d>2||d<-2) syncClockBase(); }
-  delay(50);
+  delay(otaBusy ? 1 : 50);
 }
