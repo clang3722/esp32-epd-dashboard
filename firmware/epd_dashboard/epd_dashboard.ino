@@ -24,7 +24,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.1.0"
+#define FW_VERSION "v1.1.0.1"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -384,7 +384,31 @@ void setup(){
       h += "<p>扫描失败（" + String(r) + "）<a href='/wifiscan?start=1'>再试一次</a></p>";
     }
     h += "<p><a href='/'>返回</a></p>";
-    WiFi.scanDelete();
+    if (r != WIFI_SCAN_RUNNING) WiFi.scanDelete();
+    server.send(200,"text/html",h);
+  });
+  server.on("/about", HTTP_GET, [](){
+    String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
+    h += "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}";
+    h += "h3{margin:6px 0 14px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}";
+    h += "td{padding:10px 14px;border-bottom:1px solid #eee;font-size:15px}td:first-child{color:#666;width:42%}";
+    h += "a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
+    h += "<h3>关于本机</h3><table>";
+    h += "<tr><td>固件版本</td><td>" FW_VERSION "</td></tr>";
+    h += "<tr><td>编译时间</td><td>" __DATE__ " " __TIME__ "</td></tr>";
+    h += "<tr><td>芯片</td><td>" + String(ESP.getChipModel()) + " rev" + String(ESP.getChipRevision()) + "</td></tr>";
+    h += "<tr><td>CPU</td><td>" + String(ESP.getCpuFreqMHz()) + " MHz</td></tr>";
+    h += "<tr><td>Flash</td><td>" + String(ESP.getFlashChipSize()/1048576) + " MB</td></tr>";
+    h += "<tr><td>SDK</td><td>" + String(ESP.getSdkVersion()) + "</td></tr>";
+    h += "<tr><td>核心库</td><td>" + String(ESP.getCoreVersion()) + "</td></tr>";
+    h += "<tr><td>空闲内存</td><td>" + String(ESP.getFreeHeap()) + " 字节</td></tr>";
+    h += "<tr><td>MAC</td><td>" + WiFi.macAddress() + "</td></tr>";
+    h += "<tr><td>WiFi</td><td>" + String(wifiOk ? "已连接" : "未连接") + (wifiOk ? " " + ip + " (" + String(rssi) + " dBm)" : "") + "</td></tr>";
+    h += "<tr><td>热点</td><td>" + String(apOn ? "开启" : "关闭") + "</td></tr>";
+    h += "<tr><td>NTP</td><td>" + String(ntpDone ? "已同步" : "未同步") + "</td></tr>";
+    h += "<tr><td>运行时间</td><td>" + String(millis()/1000) + " 秒</td></tr>";
+    h += "<tr><td>上次刷新</td><td>" + String(refreshMs) + " ms</td></tr>";
+    h += "</table><p><a href='/'>返回</a></p>";
     server.send(200,"text/html",h);
   });
   server.on("/wifisave", HTTP_POST, [](){
