@@ -24,7 +24,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.0.4"
+#define FW_VERSION "v1.0.4.1"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -112,7 +112,6 @@ void wifiTick(){
   }
   if(wifiOk){ wifiOk=false; if(apOn) WiFi.mode(WIFI_AP_STA); }
   if(!wifiTrying || millis()-wifiTryStart>15000){
-    if(apOn && WiFi.softAPgetStationNum()>0) return;
     wifiTrying=false; wifiTryIdx++;
     if(wifiTryIdx>=wifiTotal()) wifiTryIdx=0;
     wifiStartNext();
@@ -340,42 +339,32 @@ void setup(){
     }
   });
   server.on("/wifi", HTTP_GET, [](){
-    int n = WiFi.scanNetworks();
+    bool doScan = server.hasArg("scan");
+    int n = -1;
+    if (doScan) {
+      if (wifiTrying) { WiFi.disconnect(); wifiTrying = false; }
+      n = WiFi.scanNetworks();
+    }
     String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
     h += "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}";
     h += "h3{margin:6px 0 14px}form{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}";
     h += "input,select{width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;border:1px solid #ccc;border-radius:8px;background:#fff}";
     h += "input[type=submit]{background:#222;color:#fff;border:0;border-radius:8px;padding:12px;font-weight:600}";
     h += "label{font-size:14px;color:#555}a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
-    h += "<h3>WiFi 设置</h3><form method='POST' action='/wifisave'><label>附近网络</label><select name='ssid'>";
-    for(int i=0;i<n;i++){String s2=WiFi.SSID(i);if(s2.length()){h+="<option>"+s2+"</option>";}}
+    h += "<h3>WiFi 设置</h3>";
+    if (!doScan) {
+      h += "<p><a href='/wifi?scan=1'>扫描附近网络</a></p>";
+    } else if (n < 0) {
+      h += "<p>扫描失败，<a href='/wifi?scan=1'>再试一次</a></p>";
+    } else {
+      h += "<p>扫描到 " + String(n) + " 个网络 <a href='/wifi?scan=1'>重新扫描</a></p>";
+    }
+    h += "<form method='POST' action='/wifisave'><label>附近网络</label><select name='ssid'>";
+    if (doScan && n > 0) { for(int i=0;i<n;i++){String s2=WiFi.SSID(i);if(s2.length()){h+="<option>"+s2+"</option>";}} }
     h += "</select><label>手动输入 SSID（可选）</label><input name='ssid2' placeholder='搜不到就填这里'>";
     h += "<label>密码</label><input name='pass' type='password' placeholder='密码'>";
     h += "<input type='submit' value='保存并重启'></form><p><a href='/'>返回</a></p>";
-    server.send(200,"text/html",h);
-  });
-  server.on("/about", HTTP_GET, [](){
-    String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
-    h += "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}";
-    h += "h3{margin:6px 0 14px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}";
-    h += "td{padding:10px 14px;border-bottom:1px solid #eee;font-size:15px}td:first-child{color:#666;width:42%}";
-    h += "a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
-    h += "<h3>关于本机</h3><table>";
-    h += "<tr><td>固件版本</td><td>" FW_VERSION "</td></tr>";
-    h += "<tr><td>编译时间</td><td>" __DATE__ " " __TIME__ "</td></tr>";
-    h += "<tr><td>芯片</td><td>" + String(ESP.getChipModel()) + " rev" + String(ESP.getChipRevision()) + "</td></tr>";
-    h += "<tr><td>CPU</td><td>" + String(ESP.getCpuFreqMHz()) + " MHz</td></tr>";
-    h += "<tr><td>Flash</td><td>" + String(ESP.getFlashChipSize()/1048576) + " MB</td></tr>";
-    h += "<tr><td>SDK</td><td>" + String(ESP.getSdkVersion()) + "</td></tr>";
-    h += "<tr><td>核心库</td><td>" + String(ESP.getCoreVersion()) + "</td></tr>";
-    h += "<tr><td>空闲内存</td><td>" + String(ESP.getFreeHeap()) + " 字节</td></tr>";
-    h += "<tr><td>MAC</td><td>" + WiFi.macAddress() + "</td></tr>";
-    h += "<tr><td>WiFi</td><td>" + String(wifiOk ? "已连接" : "未连接") + (wifiOk ? " " + ip + " (" + String(rssi) + " dBm)" : "") + "</td></tr>";
-    h += "<tr><td>热点</td><td>" + String(apOn ? "开启" : "关闭") + "</td></tr>";
-    h += "<tr><td>NTP</td><td>" + String(ntpDone ? "已同步" : "未同步") + "</td></tr>";
-    h += "<tr><td>运行时间</td><td>" + String(millis()/1000) + " 秒</td></tr>";
-    h += "<tr><td>上次刷新</td><td>" + String(refreshMs) + " ms</td></tr>";
-    h += "</table><p><a href='/'>返回</a></p>";
+    if (doScan) WiFi.scanDelete();
     server.send(200,"text/html",h);
   });
   server.on("/wifisave", HTTP_POST, [](){
