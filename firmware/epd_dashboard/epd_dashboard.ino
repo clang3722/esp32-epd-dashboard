@@ -24,7 +24,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.0.4.1"
+#define FW_VERSION "v1.1.0"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -36,7 +36,9 @@ const float LAT = 23.07, LON = 109.58;
 const long TZ = 8*3600;
 
 bool wifiOk=false; int rssi=0;
-bool apOn=false; uint32_t apStart=0;
+bool apOn=false; uint32_t apStart=0; uint32_t apLastActivity=0;
+bool scanBusy=false;
+bool staTrying=false; uint32_t staStart=0; uint32_t staNextTry=0; uint8_t staFail=0;
 const uint32_t AP_MS = 15UL * 60000UL;
 WebServer server(80);
 Preferences prefs;
@@ -77,45 +79,46 @@ const char* dailyQuote(){static const char* q[]={"Stay hungry, stay foolish.","L
 const char* dailyLine(){static const char* q[]={"生活需要一点留白。","少熬夜，多喝水。","今天也要元气满满。","慢慢来，比较快。","万事开头难。","吃好睡好，其余随缘。"};time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);return q[(t.tm_yday)%6];}
 int daysTo(int mon,int day){time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);int y=t.tm_year+1900;struct tm dt={0};dt.tm_year=y-1900;dt.tm_mon=mon-1;dt.tm_mday=day;time_t tt=mktime(&dt);if(tt<now){dt.tm_year=y+1-1900;tt=mktime(&dt);}return (tt-now)/86400+1;}
 
-// ---- 网络 ----
-void startAP(){WiFi.mode(WIFI_AP_STA);WiFi.softAP("EPD-Screen","12345678");apOn=true;apStart=millis();Serial.printf("AP IP %s\n",WiFi.softAPIP().toString().c_str());}
+// ---- 网络：AP 与 STA 独立管理 ----
+void startAP(){WiFi.mode(WIFI_AP_STA);WiFi.softAP("EPD-Screen","12345678");apOn=true;apStart=millis();apLastActivity=apStart;Serial.printf("AP IP %s\n",WiFi.softAPIP().toString().c_str());}
 void stopAP(){WiFi.softAPdisconnect(true);apOn=false;Serial.println("AP off");}
-uint8_t wifiTryIdx=0; uint32_t wifiTryStart=0; bool wifiTrying=false;
-uint8_t wifiTotal(){ String s0=prefs.getString("ssid",""); return WIFI_N+(s0.length()>0?1:0); }
-bool wifiPick(uint8_t i,String& ss,String& pw){
-  String s0=prefs.getString("ssid",""); String p0=prefs.getString("pass","");
-  if(i==0&&s0.length()>0){ss=s0;pw=p0;return true;}
-  if(s0.length()==0) return false;
-  uint8_t k=i-(s0.length()>0?1:0); if(k>=WIFI_N) return false;
-  ss=WIFI_LIST[k].ssid; pw=WIFI_LIST[k].pass; if(ss.length()==0) return false; return true;
+void apTick(){
+  if(!apOn || otaBusy) return;
+  if(WiFi.softAPgetStationNum()>0){ apLastActivity=millis(); return; }
+  if(millis()-apLastActivity > AP_MS) stopAP();
 }
-void wifiStartNext(){
-  String ss,pw;
-  if(!wifiPick(wifiTryIdx,ss,pw)){ wifiTryIdx=0; wifiPick(0,ss,pw); }
-  Serial.printf("wifi try %s\n",ss.c_str());
-  WiFi.disconnect(); WiFi.begin(ss.c_str(),pw.c_str());
-  wifiTrying=true; wifiTryStart=millis();
-}
+uint32_t staBackoffMs(uint8_t f){ static const uint32_t b[5]={5000,10000,20000,40000,60000}; if(f<1) f=1; if(f>5) f=5; return b[f-1]; }
 void connectWiFi(){
   if(apOn) WiFi.mode(WIFI_AP_STA); else WiFi.mode(WIFI_STA);
-  wifiOk=false; wifiTryIdx=0; wifiTrying=false; wifiStartNext();
+  wifiOk=false; staTrying=false; staFail=0; staNextTry=0;
 }
 void wifiTick(){
-  if(otaBusy) return;
+  if(otaBusy || scanBusy) return;
   if(WiFi.status()==WL_CONNECTED){
     if(!wifiOk){
       wifiOk=true; ip=WiFi.localIP().toString(); rssi=WiFi.RSSI();
-      String ss,pw; if(wifiPick(wifiTryIdx,ss,pw)) strncpy(ssid,ss.c_str(),sizeof(ssid)-1);
+      strncpy(ssid, WiFi.SSID().c_str(), sizeof(ssid)-1);
       configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");
+      staFail=0; staTrying=false;
+      Serial.printf("wifi ok %s\n", ip.c_str());
     }
     return;
   }
-  if(wifiOk){ wifiOk=false; if(apOn) WiFi.mode(WIFI_AP_STA); }
-  if(!wifiTrying || millis()-wifiTryStart>15000){
-    wifiTrying=false; wifiTryIdx++;
-    if(wifiTryIdx>=wifiTotal()) wifiTryIdx=0;
-    wifiStartNext();
+  if(wifiOk){ wifiOk=false; staTrying=false; }
+  if(staTrying){
+    if(millis()-staStart >= 15000){
+      staTrying=false; staFail++;
+      staNextTry=millis()+staBackoffMs(staFail);
+      Serial.printf("wifi fail #%u, retry in %lu s\n",staFail,(unsigned long)(staBackoffMs(staFail)/1000));
+    }
+    return;
   }
+  if(staFail>0 && (int32_t)(millis()-staNextTry) < 0) return;
+  String s0=prefs.getString("ssid",""); String p0=prefs.getString("pass","");
+  if(s0.length()==0) return;
+  Serial.printf("wifi try %s\n",s0.c_str());
+  WiFi.disconnect(); WiFi.begin(s0.c_str(), p0.c_str());
+  staTrying=true; staStart=millis();
 }
 void saveState(){
   if(timeOk()) prefs.putLong("epoch",(long)nowEpoch());
@@ -175,7 +178,7 @@ void drawScreen(){
     clockStr(b,0); if(!colonOn) b[2]=' '; drawBig(b,(400-bigWidth(b))/2,2);
     drawCN(wifiOk?"在线":"离线",340,10);
     if (apOn) {
-      int left = (int)((AP_MS - (millis() - apStart)) / 60000) + 1;
+      int left = (int)((AP_MS - (millis() - apLastActivity)) / 60000) + 1; if(left<1) left=1;
       char ab[16]; snprintf(ab, sizeof(ab), "AP %dm", left);
       canvas.setFont(&FreeSans9pt7b);
       canvas.setCursor(340, 46); canvas.print(ab);
@@ -338,33 +341,50 @@ void setup(){
       otaBusy = false;
     }
   });
+  static const char* wcss = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}"
+    "h3{margin:6px 0 14px}form{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}"
+    "input,select{width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;border:1px solid #ccc;border-radius:8px;background:#fff}"
+    "input[type=submit]{background:#222;color:#fff;border:0;border-radius:8px;padding:12px;font-weight:600}"
+    "label{font-size:14px;color:#555}a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
   server.on("/wifi", HTTP_GET, [](){
-    bool doScan = server.hasArg("scan");
-    int n = -1;
-    if (doScan) {
-      if (wifiTrying) { WiFi.disconnect(); wifiTrying = false; }
-      n = WiFi.scanNetworks();
-    }
-    String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
-    h += "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}";
-    h += "h3{margin:6px 0 14px}form{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}";
-    h += "input,select{width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;border:1px solid #ccc;border-radius:8px;background:#fff}";
-    h += "input[type=submit]{background:#222;color:#fff;border:0;border-radius:8px;padding:12px;font-weight:600}";
-    h += "label{font-size:14px;color:#555}a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
-    h += "<h3>WiFi 设置</h3>";
-    if (!doScan) {
-      h += "<p><a href='/wifi?scan=1'>扫描附近网络</a></p>";
-    } else if (n < 0) {
-      h += "<p>扫描失败，<a href='/wifi?scan=1'>再试一次</a></p>";
-    } else {
-      h += "<p>扫描到 " + String(n) + " 个网络 <a href='/wifi?scan=1'>重新扫描</a></p>";
-    }
-    h += "<form method='POST' action='/wifisave'><label>附近网络</label><select name='ssid'>";
-    if (doScan && n > 0) { for(int i=0;i<n;i++){String s2=WiFi.SSID(i);if(s2.length()){h+="<option>"+s2+"</option>";}} }
-    h += "</select><label>手动输入 SSID（可选）</label><input name='ssid2' placeholder='搜不到就填这里'>";
+    String h = wcss;
+    h += "<h3>WiFi 设置</h3><p><a href='/wifiscan?start=1'>扫描附近网络</a></p>";
+    h += "<form method='POST' action='/wifisave'><label>SSID</label><input name='ssid2' placeholder='Wi-Fi 名称'>";
     h += "<label>密码</label><input name='pass' type='password' placeholder='密码'>";
     h += "<input type='submit' value='保存并重启'></form><p><a href='/'>返回</a></p>";
-    if (doScan) WiFi.scanDelete();
+    server.send(200,"text/html",h);
+  });
+  server.on("/wifiscan", HTTP_GET, [](){
+    if (server.hasArg("start")) {
+      WiFi.scanDelete();
+      if (staTrying) { WiFi.disconnect(); staTrying = false; }
+      WiFi.scanNetworks(true, false);
+      scanBusy = true;
+      server.sendHeader("Location", "/wifiscan");
+      server.send(302, "text/plain", "");
+      return;
+    }
+    int r = WiFi.scanComplete();
+    String h = wcss;
+    h += "<h3>WiFi 扫描</h3>";
+    if (r == WIFI_SCAN_RUNNING) {
+      h += "<meta http-equiv='refresh' content='2;url=/wifiscan'>";
+      h += "<p>正在扫描附近网络…<br>手机可能短暂掉线 1~2 秒，请稍候</p>";
+    } else if (r >= 0) {
+      scanBusy = false;
+      h += "<p>扫描到 " + String(r) + " 个网络 <a href='/wifiscan?start=1'>重新扫描</a></p>";
+      h += "<form method='POST' action='/wifisave'><label>选择网络</label><select name='ssid'>";
+      for (int i=0;i<r;i++){ String s2=WiFi.SSID(i); if(s2.length()) h += "<option>" + s2 + "</option>"; }
+      h += "</select><label>手动输入 SSID（可选）</label><input name='ssid2' placeholder='搜不到就填这里'>";
+      h += "<label>密码</label><input name='pass' type='password' placeholder='密码'>";
+      h += "<input type='submit' value='保存并重启'></form>";
+    } else {
+      scanBusy = false;
+      h += "<p>扫描失败（" + String(r) + "）<a href='/wifiscan?start=1'>再试一次</a></p>";
+    }
+    h += "<p><a href='/'>返回</a></p>";
+    WiFi.scanDelete();
     server.send(200,"text/html",h);
   });
   server.on("/wifisave", HTTP_POST, [](){
@@ -382,7 +402,7 @@ void setup(){
   lastWeather=lastScreen=millis();
 }
 void loop(){
-  if (apOn && millis() - apStart > AP_MS) stopAP();
+  apTick();
   if (wifiOk || apOn) server.handleClient();
   wifiTick();
   static bool wifiWasOk=false;
