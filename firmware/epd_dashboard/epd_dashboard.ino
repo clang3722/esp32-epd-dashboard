@@ -17,6 +17,7 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <esp_sntp.h>
+#include <esp_system.h>
 #include <Preferences.h>
 #include "bigfont.h"
 #include "cnfont.h"
@@ -24,7 +25,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.1.0.1"
+#define FW_VERSION "v1.2.0"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -32,12 +33,12 @@ GFXcanvas1 canvas(400, 300);
 struct WiFiCfg { const char* ssid; const char* pass; };
 const WiFiCfg WIFI_LIST[] = { {"", ""} };  // 默认不内置凭据，请用热点网页 /wifi 配网
 const uint8_t WIFI_N = 1;
-const float LAT = 23.07, LON = 109.58;
+const float LAT_DEF = 23.07, LON_DEF = 109.58;
+float lat = LAT_DEF, lon = LON_DEF;   // 天气坐标，网页可改，存 NVS
 const long TZ = 8*3600;
 
 bool wifiOk=false; int rssi=0;
 bool apOn=false; uint32_t apStart=0; uint32_t apLastActivity=0;
-bool scanBusy=false;
 bool staTrying=false; uint32_t staStart=0; uint32_t staNextTry=0; uint8_t staFail=0;
 const uint32_t AP_MS = 15UL * 60000UL;
 WebServer server(80);
@@ -79,12 +80,98 @@ const char* dailyQuote(){static const char* q[]={"Stay hungry, stay foolish.","L
 const char* dailyLine(){static const char* q[]={"生活需要一点留白。","少熬夜，多喝水。","今天也要元气满满。","慢慢来，比较快。","万事开头难。","吃好睡好，其余随缘。"};time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);return q[(t.tm_yday)%6];}
 int daysTo(int mon,int day){time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);int y=t.tm_year+1900;struct tm dt={0};dt.tm_year=y-1900;dt.tm_mon=mon-1;dt.tm_mday=day;time_t tt=mktime(&dt);if(tt<now){dt.tm_year=y+1-1900;tt=mktime(&dt);}return (tt-now)/86400+1;}
 
+// ---- 监控 / Debug / 日志 ----
+bool debugMode = false;
+uint32_t lastDrawStart = 0;
+
+const char* resetReasonStr(){
+  switch(esp_reset_reason()){
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    default: return "OTHER";
+  }
+}
+
+#define LOG_CAP 8192
+static char logBuf[LOG_CAP];
+static uint16_t logStart=0, logLen=0, logLines=0;
+static uint32_t monitorLastMs=0, monitorBeatMs=0, monitorRefreshCnt=0, monitorRefreshMsSum=0;
+static double monitorChargeMas=0;
+static float monitorCurMa=0;
+static uint8_t monitorApCli=0;
+
+void logClear(){ logStart=0; logLen=0; logLines=0; }
+void logDropOneLine(){
+  if(!logLen) return;
+  uint16_t i=0;
+  while(i<logLen && logBuf[(logStart+i)%LOG_CAP]!='\n') i++;
+  if(i<logLen) i++;
+  logStart=(uint16_t)((logStart+i)%LOG_CAP);
+  logLen-=i;
+  if(logLines) logLines--;
+}
+void logWriteRaw(const char* s, uint16_t n){
+  if(!debugMode || n==0) return;
+  if(ESP.getFreeHeap()<22000) return;            // 堆太低就不写，防止挤爆内存
+  if(n>LOG_CAP/2) n=LOG_CAP/2;
+  while(logLen+n>LOG_CAP) logDropOneLine();      // 满了丢最旧的行，固定 8KB 上限
+  for(uint16_t i=0;i<n;i++){
+    logBuf[(logStart+logLen)%LOG_CAP]=s[i];
+    logLen++;
+    if(s[i]=='\n') logLines++;
+  }
+}
+void logLine(const char* fmt, ...){
+  if(!debugMode) return;
+  char msg[140]; va_list ap; va_start(ap,fmt); vsnprintf(msg,sizeof(msg),fmt,ap); va_end(ap);
+  uint32_t sec=millis()/1000; char line[176];
+  int n=snprintf(line,sizeof(line),"[%02lu:%02lu:%02lu] %s\n",(unsigned long)(sec/3600),(unsigned long)((sec/60)%60),(unsigned long)(sec%60),msg);
+  if(n<0) return;
+  if(n>(int)sizeof(line)-1) n=sizeof(line)-1;
+  logWriteRaw(line,(uint16_t)n);
+}
+String logText(){
+  String s; s.reserve(logLen+1);
+  for(uint16_t i=0;i<logLen;i++) s+=logBuf[(logStart+i)%LOG_CAP];
+  return s;
+}
+
+// 估算电流（mA）：板子没接电流计，按当前各模块状态估的
+float currentEstimate(){
+  float ma=28.0f;                                 // ESP32 唤醒 + modem sleep 底噪
+  if(wifiOk) ma+=16.0f;                           // STA 已连接
+  if(apOn) ma+=22.0f;                             // AP 广播
+  if(apOn && monitorApCli>0) ma+=14.0f;           // 有客户端连着
+  if(otaBusy) ma+=40.0f;
+  if(millis()-lastDrawStart<1500) ma+=45.0f;      // 屏幕刷新/清残影期间
+  return ma;
+}
+void monitorTick(){
+  uint32_t now=millis();
+  if(now-monitorLastMs<1000) return;
+  uint32_t dt=now-monitorLastMs; monitorLastMs=now;
+  uint8_t cli=apOn?WiFi.softAPgetStationNum():0;
+  if(cli!=monitorApCli){ monitorApCli=cli; logLine("ap clients=%u",cli); }
+  monitorCurMa=currentEstimate();
+  monitorChargeMas+=(double)monitorCurMa*dt/1000.0;   // mA·s
+  if(now-monitorBeatMs>=60000){
+    monitorBeatMs=now;
+    logLine("I=%.1fmA Q=%.3fmAh heap=%lu rssi=%d ap=%d cli=%u debug=%d scr=%lu",
+      monitorCurMa,monitorChargeMas/3600.0,(unsigned long)ESP.getFreeHeap(),rssi,apOn?1:0,cli,debugMode?1:0,
+      (unsigned long)monitorRefreshCnt);
+  }
+}
+
 // ---- 网络：AP 与 STA 独立管理 ----
-void startAP(){WiFi.mode(WIFI_AP_STA);WiFi.softAP("EPD-Screen","12345678");apOn=true;apStart=millis();apLastActivity=apStart;Serial.printf("AP IP %s\n",WiFi.softAPIP().toString().c_str());}
-void stopAP(){WiFi.softAPdisconnect(true);apOn=false;Serial.println("AP off");}
+void startAP(){WiFi.mode(WIFI_AP_STA);WiFi.softAP("EPD-Screen","12345678");apOn=true;apStart=millis();apLastActivity=apStart;Serial.printf("AP IP %s\n",WiFi.softAPIP().toString().c_str());logLine("AP on");}
+void stopAP(){WiFi.softAPdisconnect(true);apOn=false;Serial.println("AP off");logLine("AP off");}
 void apTick(){
   if(!apOn || otaBusy) return;
-  if(WiFi.softAPgetStationNum()>0){ apLastActivity=millis(); return; }
+  if(debugMode) return;                           // debug 模式下热点常开，不自动关
   if(millis()-apLastActivity > AP_MS) stopAP();
 }
 uint32_t staBackoffMs(uint8_t f){ static const uint32_t b[5]={5000,10000,20000,40000,60000}; if(f<1) f=1; if(f>5) f=5; return b[f-1]; }
@@ -93,7 +180,7 @@ void connectWiFi(){
   wifiOk=false; staTrying=false; staFail=0; staNextTry=0;
 }
 void wifiTick(){
-  if(otaBusy || scanBusy) return;
+  if(otaBusy) return;
   if(WiFi.status()==WL_CONNECTED){
     if(!wifiOk){
       wifiOk=true; ip=WiFi.localIP().toString(); rssi=WiFi.RSSI();
@@ -101,6 +188,7 @@ void wifiTick(){
       configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");
       staFail=0; staTrying=false;
       Serial.printf("wifi ok %s\n", ip.c_str());
+      logLine("wifi ok %s rssi=%d", ip.c_str(), rssi);
     }
     return;
   }
@@ -110,6 +198,7 @@ void wifiTick(){
       staTrying=false; staFail++;
       staNextTry=millis()+staBackoffMs(staFail);
       Serial.printf("wifi fail #%u, retry in %lu s\n",staFail,(unsigned long)(staBackoffMs(staFail)/1000));
+      logLine("wifi fail #%u, retry %lus",staFail,(unsigned long)(staBackoffMs(staFail)/1000));
     }
     return;
   }
@@ -117,6 +206,7 @@ void wifiTick(){
   String s0=prefs.getString("ssid",""); String p0=prefs.getString("pass","");
   if(s0.length()==0) return;
   Serial.printf("wifi try %s\n",s0.c_str());
+  logLine("wifi try %s",s0.c_str());
   WiFi.disconnect(); WiFi.begin(s0.c_str(), p0.c_str());
   staTrying=true; staStart=millis();
 }
@@ -136,8 +226,8 @@ void loadState(){
   String sr=prefs.getString("sunrise","");if(sr.length()){strncpy(sunrise,sr.c_str(),5);sunrise[5]=0;}
   String ss2=prefs.getString("sunset","");if(ss2.length()){strncpy(sunset,ss2.c_str(),5);sunset[5]=0;}
 }
-void fetchWeather(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[400];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto",LAT,LON);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("w http %d\n",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull()){tNow=cu["temperature_2m"]|NAN;hum=cu["relative_humidity_2m"]|NAN;tFeel=cu["apparent_temperature"]|NAN;wind=cu["wind_speed_10m"]|NAN;int wc=cu["weather_code"]|(-1);if(wc>=0)desc=wcName(wc);}JsonObject dy=d["daily"];if(!dy.isNull()){tMax=dy["temperature_2m_max"][0].as<float>();tMin=dy["temperature_2m_min"][0].as<float>();const char* sr=dy["sunrise"][0];const char* ss=dy["sunset"][0];if(sr&&ss){strncpy(sunrise,sr+11,5);sunrise[5]=0;strncpy(sunset,ss+11,5);sunset[5]=0;}}}}http.end();}
-void fetchAir(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[200];snprintf(url,sizeof(url),"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.2f&longitude=%.2f&current=pm2_5",LAT,LON);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("air http %d\n",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull())pm25=cu["pm2_5"].as<float>();}}http.end();}
+void fetchWeather(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[400];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto",lat,lon);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("w http %d\n",code);logLine("weather http %d",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull()){tNow=cu["temperature_2m"]|NAN;hum=cu["relative_humidity_2m"]|NAN;tFeel=cu["apparent_temperature"]|NAN;wind=cu["wind_speed_10m"]|NAN;int wc=cu["weather_code"]|(-1);if(wc>=0)desc=wcName(wc);}JsonObject dy=d["daily"];if(!dy.isNull()){tMax=dy["temperature_2m_max"][0].as<float>();tMin=dy["temperature_2m_min"][0].as<float>();const char* sr=dy["sunrise"][0];const char* ss=dy["sunset"][0];if(sr&&ss){strncpy(sunrise,sr+11,5);sunrise[5]=0;strncpy(sunset,ss+11,5);sunset[5]=0;}}}}http.end();}
+void fetchAir(){if(!wifiOk)return;WiFiClientSecure c;c.setInsecure();HTTPClient http;char url[200];snprintf(url,sizeof(url),"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.2f&longitude=%.2f&current=pm2_5",lat,lon);http.begin(c,url);http.setConnectTimeout(5000);http.setTimeout(8000);int code=http.GET();Serial.printf("air http %d\n",code);logLine("air http %d",code);if(code==200){DynamicJsonDocument d(2048);if(!deserializeJson(d,http.getString())){JsonObject cu=d["current"];if(!cu.isNull())pm25=cu["pm2_5"].as<float>();}}http.end();}
 
 
 
@@ -170,6 +260,7 @@ const char* jieqiName(){
 
 // ---- 页面 ----
 void drawScreen(){
+  lastDrawStart=millis();
   uint32_t t0=millis();char b[40];
   canvas.fillScreen(GxEPD_WHITE);canvas.setTextColor(GxEPD_BLACK);canvas.setTextWrap(false);
   {
@@ -178,10 +269,14 @@ void drawScreen(){
     clockStr(b,0); if(!colonOn) b[2]=' '; drawBig(b,(400-bigWidth(b))/2,2);
     drawCN(wifiOk?"在线":"离线",340,10);
     if (apOn) {
-      int left = (int)((AP_MS - (millis() - apLastActivity)) / 60000) + 1; if(left<1) left=1;
-      char ab[16]; snprintf(ab, sizeof(ab), "AP %dm", left);
       canvas.setFont(&FreeSans9pt7b);
-      canvas.setCursor(340, 46); canvas.print(ab);
+      if (debugMode) {
+        canvas.setCursor(348, 46); canvas.print("debug");
+      } else {
+        int left = (int)((AP_MS - (millis() - apLastActivity)) / 60000) + 1; if(left<1) left=1;
+        char ab[16]; snprintf(ab, sizeof(ab), "AP %dm", left);
+        canvas.setCursor(340, 46); canvas.print(ab);
+      }
     }
 
     // 日期行
@@ -211,7 +306,7 @@ void drawScreen(){
 
     canvas.drawFastHLine(14,72,372,GxEPD_BLACK);
 
-    // 天气区：左温度大字 + 中描述 + 右三项
+    // 天气区：左温度大字 + 中描述 + 右三项（旧排版）
     if(!isnan(tNow)){
       char tb[8]; snprintf(tb,8,"%.0f",tNow);
       drawBig(tb,16,78);
@@ -285,12 +380,12 @@ void drawScreen(){
     canvas.setCursor(x,278); canvas.print(rm);
     drawCN("天",canvas.getCursorX()+2,262);
   }
-  // 刷新：首次 OTP 全刷，之后 237ms 快速，每 20 次清残影一次
+  // 刷新：首次 OTP 全刷，之后 237ms 快速，每 30 分钟清一次残影（省电）
   static bool firstRef = true;
   static uint32_t lastClear = 0;
   if (firstRef) { firstRef=false; lastClear=millis(); epd.loadLUT(EPD_FAST_LUT); epdWriteInv(); epd.refreshCustom(); }
   else {
-    bool clr = (millis() - lastClear >= 10000);
+    bool clr = (millis() - lastClear >= 1800000);
     if (clr) lastClear = millis();
     epd.loadLUT(clr ? EPD_CLEAR_LUT : EPD_FAST_LUT);
     epdWriteInv();
@@ -298,18 +393,25 @@ void drawScreen(){
     if (clr) epd.loadLUT(EPD_FAST_LUT);
   }
   refreshMs=millis()-t0;
+  monitorRefreshCnt++; monitorRefreshMsSum+=refreshMs;
   Serial.printf("screen %lu ms\n",(unsigned long)refreshMs);
 }
 
 void setup(){
   Serial.begin(115200);delay(500);Serial.println("=== EPD CN full ===");
   epd.begin();
-  WiFi.setSleep(false);
+  WiFi.setSleep(true);   // 开 modem sleep，省电大头
   prefs.begin("epd",false);
   loadState();
+  debugMode = prefs.getBool("debug", false);
+  lat = prefs.getFloat("lat", LAT_DEF);
+  lon = prefs.getFloat("lon", LON_DEF);
+  monitorLastMs = monitorBeatMs = millis();
+  logLine("boot %s reason=%s heap=%lu", FW_VERSION, resetReasonStr(), (unsigned long)ESP.getFreeHeap());
   startAP();
   drawScreen();
   server.on("/", HTTP_GET, [](){
+    apLastActivity = millis();
     server.sendHeader("Connection", "close");
     server.send(200, "text/html",
       "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -320,9 +422,10 @@ void setup(){
       "a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>"
       "<h3>ESP32 电子纸</h3><form method='POST' action='/update' enctype='multipart/form-data'>"
       "<input type='file' name='update'><input type='submit' value='上传固件'></form>"
-      "<p><a href='/wifi'>WiFi 设置</a></p><p><a href='/about'>关于本机</a></p>");
+      "<p><a href='/wifi'>WiFi 设置</a></p><p><a href='/about'>关于本机</a></p><p><a href='/monitor'>监控 / Debug</a></p>");
   });
   server.on("/update", HTTP_POST, [](){
+    apLastActivity = millis();
     server.sendHeader("Connection", "close");
     server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
     otaBusy = false;
@@ -332,10 +435,12 @@ void setup(){
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
       otaBusy = true;
+      logLine("ota start");
       Update.begin(UPDATE_SIZE_UNKNOWN);
     } else if (upload.status == UPLOAD_FILE_WRITE) {
       Update.write(upload.buf, upload.currentSize);
     } else if (upload.status == UPLOAD_FILE_END) {
+      logLine("ota end");
       Update.end(true);
     } else if (upload.status == UPLOAD_FILE_ABORTED) {
       otaBusy = false;
@@ -348,6 +453,7 @@ void setup(){
     "input[type=submit]{background:#222;color:#fff;border:0;border-radius:8px;padding:12px;font-weight:600}"
     "label{font-size:14px;color:#555}a{display:inline-block;margin-top:14px;color:#0a66cc;text-decoration:none}</style>";
   server.on("/wifi", HTTP_GET, [](){
+    apLastActivity = millis();
     String h = wcss;
     h += "<h3>WiFi 设置</h3><p><a href='/wifiscan?start=1'>扫描附近网络</a></p>";
     h += "<form method='POST' action='/wifisave'><label>SSID</label><input name='ssid2' placeholder='Wi-Fi 名称'>";
@@ -356,38 +462,37 @@ void setup(){
     server.send(200,"text/html",h);
   });
   server.on("/wifiscan", HTTP_GET, [](){
-    if (server.hasArg("start")) {
-      WiFi.scanDelete();
-      if (staTrying) { WiFi.disconnect(); staTrying = false; }
-      WiFi.scanNetworks(true, false);
-      scanBusy = true;
-      server.sendHeader("Location", "/wifiscan");
-      server.send(302, "text/plain", "");
-      return;
+    apLastActivity = millis();
+    // 同步扫描：先把 STA 从连接/重试状态里摘出来，避免 esp_wifi_scan_start 报错(-2)
+    if (WiFi.status() != WL_CONNECTED) {
+      WiFi.disconnect(false, false);
+      staTrying = false; staFail = 0; staNextTry = 0;
+      delay(200);
     }
-    int r = WiFi.scanComplete();
+    WiFi.scanDelete();
+    delay(50);
+    int r = WiFi.scanNetworks(false, false, false, 400);
+    if (r < 0) { delay(300); WiFi.disconnect(false, false); delay(200); r = WiFi.scanNetworks(false, false, false, 400); }
     String h = wcss;
     h += "<h3>WiFi 扫描</h3>";
-    if (r == WIFI_SCAN_RUNNING) {
-      h += "<meta http-equiv='refresh' content='2;url=/wifiscan'>";
-      h += "<p>正在扫描附近网络…<br>手机可能短暂掉线 1~2 秒，请稍候</p>";
-    } else if (r >= 0) {
-      scanBusy = false;
-      h += "<p>扫描到 " + String(r) + " 个网络 <a href='/wifiscan?start=1'>重新扫描</a></p>";
+    if (r > 0) {
+      h += "<p>扫描到 " + String(r) + " 个网络 <a href='/wifiscan'>重新扫描</a></p>";
       h += "<form method='POST' action='/wifisave'><label>选择网络</label><select name='ssid'>";
       for (int i=0;i<r;i++){ String s2=WiFi.SSID(i); if(s2.length()) h += "<option>" + s2 + "</option>"; }
       h += "</select><label>手动输入 SSID（可选）</label><input name='ssid2' placeholder='搜不到就填这里'>";
       h += "<label>密码</label><input name='pass' type='password' placeholder='密码'>";
       h += "<input type='submit' value='保存并重启'></form>";
+    } else if (r == 0) {
+      h += "<p>没扫到网络 <a href='/wifiscan'>再试一次</a>（靠近路由器试试）</p>";
     } else {
-      scanBusy = false;
-      h += "<p>扫描失败（" + String(r) + "）<a href='/wifiscan?start=1'>再试一次</a></p>";
+      h += "<p>扫描失败（" + String(r) + "）<a href='/wifiscan'>再试一次</a></p>";
     }
-    h += "<p><a href='/'>返回</a></p>";
-    if (r != WIFI_SCAN_RUNNING) WiFi.scanDelete();
+    h += "<p><a href='/wifi'>返回</a></p>";
+    WiFi.scanDelete();
     server.send(200,"text/html",h);
   });
   server.on("/about", HTTP_GET, [](){
+    apLastActivity = millis();
     String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
     h += "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:20px auto;padding:0 14px;color:#222;background:#f5f5f5}";
     h += "h3{margin:6px 0 14px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}";
@@ -408,10 +513,161 @@ void setup(){
     h += "<tr><td>NTP</td><td>" + String(ntpDone ? "已同步" : "未同步") + "</td></tr>";
     h += "<tr><td>运行时间</td><td>" + String(millis()/1000) + " 秒</td></tr>";
     h += "<tr><td>上次刷新</td><td>" + String(refreshMs) + " ms</td></tr>";
-    h += "</table><p><a href='/'>返回</a></p>";
+    h += "<tr><td>Debug</td><td>" + String(debugMode ? "开启（热点常开 + 日志）" : "关闭") + "</td></tr>";
+    h += "<tr><td>复位原因</td><td>" + String(resetReasonStr()) + "</td></tr>";
+    h += "</table><p><a href='/monitor'>监控 / Debug</a></p><p><a href='/'>返回</a></p>";
     server.send(200,"text/html",h);
   });
+  server.on("/monitor", HTTP_GET, [](){
+    apLastActivity = millis();
+    static const char* page = R"HTML(<!doctype html><meta charset=utf-8><meta name='viewport' content='width=device-width,initial-scale=1'><title>监控 / Debug</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:16px auto;padding:0 12px;color:#222;background:#f5f5f5}
+h3{margin:6px 0 10px}h4{margin:16px 0 6px;color:#555;font-size:13px}
+.card{background:#fff;border-radius:12px;padding:12px 14px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:10px}
+.big{font-size:30px;font-weight:700}.unit{font-size:13px;color:#888;margin-left:4px}
+.row{display:flex;justify-content:space-between;font-size:14px;padding:4px 0;border-bottom:1px solid #f0f0f0}.row:last-child{border:0}.row b{font-weight:600}
+a.btn{display:inline-block;margin:6px 6px 0 0;padding:8px 14px;border-radius:8px;background:#222;color:#fff;text-decoration:none;font-size:14px}
+a.btn.g{background:#0a66cc}a.btn.r{background:#b3261e}
+pre{background:#111;color:#9f9;border-radius:8px;padding:10px;font-size:11px;line-height:1.35;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.note{font-size:12px;color:#888;line-height:1.5}
+input{width:100%;box-sizing:border-box;padding:9px;margin:6px 0;font-size:15px;border:1px solid #ccc;border-radius:8px;background:#fff}
+input[type=submit]{background:#222;color:#fff;border:0;font-weight:600}
+label{font-size:14px;color:#555}
+</style>
+<h3>监控 / Debug</h3>
+<div class=card>
+<div><span class=big id=ma>--</span><span class=unit>mA（估算）</span></div>
+<div class=row><span>本次耗电</span><b><span id=mah>--</span> mAh</b></div>
+<div class=row><span>平均电流</span><b><span id=avg>--</span> mA</b></div>
+<div class=row><span>按 4000mAh 估算续航</span><b id=batt>--</b></div>
+<div class=row><span>运行时间</span><b id=up>--</b></div>
+<div class=row><span>WiFi</span><b id=wifi>--</b></div>
+<div class=row><span>热点 / 客户端</span><b id=ap>--</b></div>
+<div class=row><span>屏幕刷新</span><b id=scr>--</b></div>
+<div class=row><span>空闲内存 / 最低</span><b id=heap>--</b></div>
+<div class=row><span>复位原因</span><b id=rst>--</b></div>
+</div>
+<p id=dbg></p>
+<a class=btn href='/debug?set=1'>开启 Debug</a>
+<a class=btn href='/debug?set=0'>关闭 Debug</a>
+<a class=btn href='/'>返回</a>
+<h4>天气坐标</h4>
+<form class=card method='POST' action='/weatherloc'>
+<label>纬度（-90 ~ 90）</label><input name='lat' value='{{LAT}}' inputmode='decimal'>
+<label>经度（-180 ~ 180）</label><input name='lon' value='{{LON}}' inputmode='decimal'>
+<input type='submit' value='保存并刷新天气'>
+</form>
+<p class=note style="margin-top:-4px">默认 23.07, 109.58（广东）。保存进 NVS，立即重新拉天气并重画屏幕。</p>
+<h4>日志 <span id=logmeta></span></h4>
+<pre id=log>（暂无日志）</pre>
+<a class=btn g href='/logs.txt'>下载日志</a>
+<a class=btn r href='/logs/clear'>清空日志</a>
+<p class=note>电流为按模块状态软件估算（板子没接电流计）。打开 Debug 后热点常开、屏幕 AP 位显示 debug，日志自动记录：环形缓冲 8KB，满了自动覆盖最旧的行。</p>
+<script>
+function fmt(ms){var s=Math.floor(ms/1000);var h=Math.floor(s/3600),m=Math.floor(s/60)%60,c=s%60;return [h,m,c].map(function(x){return String(x).padStart(2,'0')}).join(':')}
+function set(id,v){document.getElementById(id).textContent=v}
+async function tick(){
+  try{
+    var s=await (await fetch('/api/status?t='+Date.now())).json();
+    set('ma',s.ma.toFixed(1)); set('mah',s.mah.toFixed(3)); set('avg',s.avg.toFixed(1));
+    set('batt', s.avg>0 ? (4000/s.avg).toFixed(1)+' 小时' : '--');
+    set('up',fmt(s.up));
+    set('wifi', s.wifi ? ('已连接 '+s.ip+' '+s.rssi+'dBm') : '未连接');
+    set('ap', (s.ap?'开':'关')+' / '+s.cli);
+    set('scr', s.scr+' 次，平均 '+s.sms+' ms');
+    set('heap', s.heap+' / '+s.minheap);
+    set('rst', s.rst);
+    document.getElementById('dbg').innerHTML = s.dbg ? '<span style="color:#b3261e;font-weight:600">Debug 已开启：热点不自动关闭 + 日志记录中</span>' : 'Debug 已关闭';
+    var l=await (await fetch('/api/log?t='+Date.now())).text();
+    document.getElementById('log').textContent=l||'（暂无日志，打开 Debug 后开始记录）';
+    document.getElementById('logmeta').textContent='（'+s.lines+' 行 / '+s.logb+' / 8192 字节）';
+  }catch(e){}
+}
+tick();setInterval(tick,2000);
+</script>)HTML";
+    String p = page;
+    p.replace("{{LAT}}", String(lat, 4));
+    p.replace("{{LON}}", String(lon, 4));
+    server.send(200, "text/html", p);
+  });
+  server.on("/api/status", HTTP_GET, [](){
+    apLastActivity = millis();
+    uint32_t up = millis();
+    float avg = up ? (float)(monitorChargeMas * 1000.0 / (double)up) : 0.0f;
+    char b[512];
+    snprintf(b, sizeof(b),
+      "{\"ma\":%.1f,\"mah\":%.3f,\"avg\":%.1f,\"up\":%lu,\"wifi\":%d,\"ip\":\"%s\",\"rssi\":%d,"
+      "\"ap\":%d,\"cli\":%u,\"dbg\":%d,\"scr\":%lu,\"sms\":%lu,\"heap\":%lu,\"minheap\":%lu,"
+      "\"lines\":%u,\"logb\":%u,\"rst\":\"%s\"}",
+      monitorCurMa, monitorChargeMas / 3600.0, avg, (unsigned long)up,
+      wifiOk ? 1 : 0, ip.c_str(), rssi,
+      apOn ? 1 : 0, (unsigned)monitorApCli, debugMode ? 1 : 0,
+      (unsigned long)monitorRefreshCnt,
+      monitorRefreshCnt ? (unsigned long)(monitorRefreshMsSum / monitorRefreshCnt) : 0UL,
+      (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(),
+      (unsigned)logLines, (unsigned)logLen, resetReasonStr());
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", b);
+  });
+  server.on("/api/log", HTTP_GET, [](){
+    apLastActivity = millis();
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "text/plain; charset=utf-8", logText());
+  });
+  server.on("/logs.txt", HTTP_GET, [](){
+    apLastActivity = millis();
+    server.sendHeader("Content-Disposition", "attachment; filename=\"epd-log.txt\"");
+    server.send(200, "text/plain; charset=utf-8", logText());
+  });
+  server.on("/logs/clear", HTTP_GET, [](){
+    apLastActivity = millis();
+    logClear();
+    if (debugMode) logLine("logs cleared");
+    server.sendHeader("Location", "/monitor");
+    server.send(302, "text/plain", "");
+  });
+  server.on("/debug", HTTP_GET, [](){
+    bool on = server.arg("set") == "1";
+    if (on && !debugMode) {
+      debugMode = true;
+      prefs.putBool("debug", true);
+      logClear();
+      logLine("debug on, fw=%s", FW_VERSION);
+      if (!apOn) startAP();
+      apLastActivity = millis();
+      drawScreen();
+    } else if (!on && debugMode) {
+      logLine("debug off");
+      debugMode = false;
+      prefs.putBool("debug", false);
+      apLastActivity = millis();
+      drawScreen();
+    }
+    server.sendHeader("Location", "/monitor");
+    server.send(302, "text/plain", "");
+  });
+  server.on("/weatherloc", HTTP_POST, [](){
+    apLastActivity = millis();
+    String slat = server.arg("lat");
+    String slon = server.arg("lon");
+    float nlat = slat.toFloat();
+    float nlon = slon.toFloat();
+    if (!slat.length() || !slon.length() || !(nlat > -90.0f && nlat < 90.0f && nlon > -180.0f && nlon < 180.0f)) {
+      server.send(200, "text/html; charset=utf-8", "<meta charset='utf-8'>坐标不合法（纬度 -90~90，经度 -180~180）<p><a href='/monitor'>返回</a></p>");
+      return;
+    }
+    lat = nlat; lon = nlon;
+    prefs.putFloat("lat", lat);
+    prefs.putFloat("lon", lon);
+    logLine("weather loc %.4f,%.4f", lat, lon);
+    if (wifiOk) { fetchWeather(); fetchAir(); saveState(); }
+    drawScreen();
+    server.sendHeader("Location", "/monitor");
+    server.send(302, "text/plain", "");
+  });
   server.on("/wifisave", HTTP_POST, [](){
+    apLastActivity = millis();
     String s2 = server.arg("ssid");
     if (server.arg("ssid2").length()) s2 = server.arg("ssid2");
     prefs.putString("ssid", s2);
@@ -427,6 +683,7 @@ void setup(){
 }
 void loop(){
   apTick();
+  monitorTick();
   if (wifiOk || apOn) server.handleClient();
   wifiTick();
   static bool wifiWasOk=false;
@@ -434,13 +691,13 @@ void loop(){
   if (!wifiOk) wifiWasOk=false;
   if (!otaBusy && timeOk()) {
     time_t now = nowEpoch(); struct tm t; localtime_r(&now, &t);
-    int bucket = t.tm_min * 12 + t.tm_sec / 5;
-    if (bucket != lastRefreshMin) { lastRefreshMin = bucket; colonOn = ((t.tm_sec / 5) % 2 == 0); drawScreen(); }
+    int bucket = t.tm_hour * 60 + t.tm_min;   // 每分钟只刷一次屏（原来每5秒刷一次，很费电）
+    if (bucket != lastRefreshMin) { lastRefreshMin = bucket; colonOn = (t.tm_min % 2 == 0); drawScreen(); }
   } else if (millis() - lastScreen >= 60000) { lastScreen = millis(); drawScreen(); }
   if(!otaBusy && wifiOk && millis()-lastWeather>=900000){lastWeather=millis();fetchWeather();fetchAir();saveState();drawScreen();}
   static uint32_t lastNtp=0;
   if(wifiOk&&millis()-lastNtp>=600000){lastNtp=millis();configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");}
-  if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){ if(!ntpDone){ntpDone=true;syncClockBase();Serial.println("ntp synced");} } else { ntpDone=false; }
+  if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){ if(!ntpDone){ntpDone=true;syncClockBase();Serial.println("ntp synced");logLine("ntp synced");} } else { ntpDone=false; }
   { time_t sys=time(nullptr); long d=(long)(sys - nowEpoch()); if(d>2||d<-2) syncClockBase(); }
   delay(otaBusy ? 1 : 50);
 }

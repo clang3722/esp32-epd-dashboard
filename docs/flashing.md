@@ -39,11 +39,11 @@ arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32 .
 
 ### 直接用预编译 bin（esptool）
 
-仓库里的 `release/epd_dashboard_v1.0.1.bin` 是 app 分区镜像，刷到 `0x10000`：
+仓库里的 `release/epd_dashboard_v1.2.0.bin` 是 app 分区镜像，刷到 `0x10000`：
 
 ```bash
 esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
-  write_flash 0x10000 release/epd_dashboard_v1.0.1.bin
+  write_flash 0x10000 release/epd_dashboard_v1.2.0.bin
 ```
 
 ## 4. 网页 OTA
@@ -51,7 +51,7 @@ esptool.py --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
 1. 给设备上电，热点 `EPD-Screen` 会出现 **5 分钟**。
 2. 手机/电脑连热点（密码 `12345678`）。
 3. 打开 `http://192.168.4.1/`，选择 `*.bin` 上传，设备自动重启。
-4. 上传的必须是 Arduino 编译出的 app bin（`epd_dashboard.ino.bin` / `release/epd_dashboard_v1.0.1.bin`），不是 merged.bin。
+4. 上传的必须是 Arduino 编译出的 app bin（`epd_dashboard.ino.bin` / `release/epd_dashboard_v1.2.0.bin`），不是 merged.bin。
 5. 如果 5 分钟热点关了，断电重启会重新打开热点。
 
 ## 5. 串口日志

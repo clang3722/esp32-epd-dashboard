@@ -1,5 +1,13 @@
 # 常见问题
 
+## 监控页的电流准吗
+
+不准，是估算。板子没有电流采样芯片，固件按 ESP32 底噪 + WiFi 状态 + AP + 客户端 + 屏幕刷新 + OTA 加权估算，用来看耗电趋势。要实测得接 INA219 之类的电流计。
+
+## 热点老是被关 / 想抓日志
+
+到 `/monitor` 点「开启 Debug」：热点不再自动关闭，屏幕 AP 位显示 `debug`，日志开始记录，点「下载日志」存成 `epd-log.txt`。
+
 ## 屏幕全黑 / 全白 / 什么都没有
 
 1. 确认控制器是 SSD1619A：用 70 字节 LUT + 0xC5。SSD1683 的 227 字节 LUT 和 0xDC 不工作。
@@ -20,7 +28,7 @@
 
 ## 热点打不开 / 连上热点网页打不开
 
-- 热点 5 分钟后自动关闭，断电重启重开。
+- 热点空闲 15 分钟后自动关闭（打开 Debug 后常开），断电重启重开。
 - 热点开着但网页打不开：确认固件里 `server.handleClient()` 的条件是
   `if (wifiOk || apOn)`，不能只在 `wifiOk` 时调用（STA 没连上时 AP 也会没人响应）。
 
@@ -47,5 +55,5 @@
 ## 烧录失败
 
 - `/dev/ttyUSB0` 权限：`sudo chmod 666 /dev/ttyUSB0`
-- `arduino-cli upload` 失败时改用 esptool 直接写 `release/epd_dashboard_v1.0.1.bin` 到 `0x10000`
+- `arduino-cli upload` 失败时改用 esptool 直接写 `release/epd_dashboard_v1.2.0.bin` 到 `0x10000`
 - 确保烧的是 app bin，不是 `merged.bin`
