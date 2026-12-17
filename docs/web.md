@@ -50,7 +50,7 @@
 ## 固件上传
 
 1. 打开 `http://192.168.4.1/`。
-2. 选编译好的 `epd_dashboard.ino.bin` 或 `release/epd_dashboard_v1.2.0.bin`。
+2. 选编译好的 `epd_dashboard.ino.bin` 或 `release/epd_dashboard_v1.2.1.bin`。
 3. 点上传，设备自动重启。
 
 ## 断电保存

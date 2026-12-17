@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成大肥鱼小表情位图 fishy.h（20 帧 92x92 1bit，白底为主、黑像素约 20%）
+"""生成大肥鱼小表情位图 fishy.h（40 帧 92x92 1bit，白底为主、黑像素约 20%）
 用法: python3 gen_fishy.py <gif路径> [输出文件]
 """
 import sys, os
@@ -9,7 +9,7 @@ SRC = sys.argv[1] if len(sys.argv) > 1 else '大肥鱼.gif'
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), '..', 'firmware', 'epd_dashboard', 'fishy.h')
 im = Image.open(SRC)
 n = getattr(im, 'n_frames', 1)
-N = 20; W = H = 92
+N = 40; W = H = 92
 picks = [round(i * (n - 1) / (N - 1)) for i in range(N)]
 out = ['#ifndef FISHY_H', '#define FISHY_H', f'#define FISHY_N {N}', '#define FISHY_W 92', '#define FISHY_H 92']
 for k, fi in enumerate(picks):

@@ -8,6 +8,7 @@
 #endif
 #include "epd1619a.h"
 #include <Fonts/FreeSans9pt7b.h>
+#include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -25,7 +26,7 @@
 #include "lunar.h"
 #include "fishy.h"
 
-#define FW_VERSION "v1.2.0"
+#define FW_VERSION "v1.2.1"
 
 Epd1619a epd;
 GFXcanvas1 canvas(400, 300);
@@ -76,7 +77,24 @@ const char* weekdayCN(){if(!timeOk())return"";time_t now=nowEpoch();struct tm t;
 const char* wcName(int c){switch(c){case 0:return"晴";case 1:case 2:return"多云";case 3:return"阴";case 45:case 48:return"雾";case 51:case 53:case 55:case 56:case 57:return"小雨";case 61:case 63:case 65:case 66:case 67:return"中雨";case 71:case 73:case 75:case 77:return"雪";case 80:case 81:case 82:return"阵雨";case 95:case 96:case 99:return"雷阵雨";default:return"";}}
 int windLevel(float ms){if(ms<0.3)return 0;if(ms<1.6)return 1;if(ms<3.4)return 2;if(ms<5.5)return 3;if(ms<8.0)return 4;if(ms<10.8)return 5;if(ms<13.9)return 6;if(ms<17.2)return 7;if(ms<20.8)return 8;return 9;}
 const char* aqiName(float p){if(p<=35)return"优";if(p<=75)return"良";if(p<=115)return"轻度污染";if(p<=150)return"中度污染";return"污染";}
-const char* dailyQuote(){static const char* q[]={"Stay hungry, stay foolish.","Less is more.","Keep it simple.","Slow and steady wins.","Be water, my friend.","Done is better than perfect.","Progress, not perfection.","Every day is a new start.","Small steps, big changes.","Breathe. You are doing fine.","Do one thing at a time.","Kindness costs nothing.","Start where you are.","Keep going, keep growing.","The best time is now.","Make it simple, not perfect.","Hustle in silence, shine in results.","One day at a time.","Look up, it's a new day.","Your pace is your pace.","Rest is part of the work.","Tiny habits, lasting change.","Choose joy, again and again.","Trust the process.","You are more than your grades.","Nothing wasted, lessons learned.","A little progress each day.","Be kind to yourself today.","Dream big, start small.","Enjoy the little things."};time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);return q[t.tm_yday%30];}
+const char* dailyQuote(){
+  static const char* q[]={
+    "Stay hungry, stay foolish.","Less is more.","Keep it simple.","Slow and steady wins.","Be water, my friend.",
+    "Done is better than perfect.","Progress, not perfection.","Every day is a new start.","Small steps, big changes.","Breathe. You are doing fine.",
+    "Do one thing at a time.","Kindness costs nothing.","Start where you are.","Keep going, keep growing.","The best time is now.",
+    "Make it simple, not perfect.","Hustle in silence, shine in results.","One day at a time.","Look up, it's a new day.","Your pace is your pace.",
+    "Rest is part of the work.","Tiny habits, lasting change.","Choose joy, again and again.","Trust the process.","You are more than your grades.",
+    "Nothing wasted, lessons learned.","A little progress each day.","Be kind to yourself today.","Dream big, start small.","Enjoy the little things.",
+    "Believe in your own pace.","Slow down and breathe.","Show up, even today.","You can do hard things.","One step at a time.",
+    "A calm mind goes far.","Speak kindly to yourself.","Good things take time.","Focus on what matters.","Be curious, not perfect.",
+    "Stars need darkness to shine.","Plant seeds, trust the season.","You are enough as you are.","A little patience goes far.","Make room for small joys.",
+    "Fail forward.","Read a little, learn a little.","Sleep well, start fresh.","Say no when you need to.","Your effort counts.",
+    "Take the first small step.","Breathe in, breathe out.","Stay curious.","Build, test, learn, repeat.","Quiet work speaks loudly.",
+    "Keep your own scoreboard.","Be brave, gently.","Today is enough.","Talk less, listen more.","Grow at your own speed."
+  };
+  time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);
+  return q[t.tm_yday % (int)(sizeof(q)/sizeof(q[0]))];
+}
 const char* dailyLine(){static const char* q[]={"生活需要一点留白。","少熬夜，多喝水。","今天也要元气满满。","慢慢来，比较快。","万事开头难。","吃好睡好，其余随缘。"};time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);return q[(t.tm_yday)%6];}
 int daysTo(int mon,int day){time_t now=nowEpoch();struct tm t;localtime_r(&now,&t);int y=t.tm_year+1900;struct tm dt={0};dt.tm_year=y-1900;dt.tm_mon=mon-1;dt.tm_mday=day;time_t tt=mktime(&dt);if(tt<now){dt.tm_year=y+1-1900;tt=mktime(&dt);}return (tt-now)/86400+1;}
 
@@ -269,20 +287,20 @@ void drawScreen(){
     clockStr(b,0); if(!colonOn) b[2]=' '; drawBig(b,(400-bigWidth(b))/2,2);
     drawCN(wifiOk?"在线":"离线",340,10);
     if (apOn) {
-      canvas.setFont(&FreeSans9pt7b);
+      canvas.setFont(&FreeSansBold9pt7b);
       if (debugMode) {
-        canvas.setCursor(348, 46); canvas.print("debug");
+        canvas.setCursor(340, 46); canvas.print("debug");
       } else {
         int left = (int)((AP_MS - (millis() - apLastActivity)) / 60000) + 1; if(left<1) left=1;
         char ab[16]; snprintf(ab, sizeof(ab), "AP %dm", left);
-        canvas.setCursor(340, 46); canvas.print(ab);
+        canvas.setCursor(330, 46); canvas.print(ab);
       }
     }
 
     // 日期行
     time_t now=nowEpoch(); struct tm t;
     if(timeOk()) localtime_r(&now,&t); else { t.tm_mon=0; t.tm_mday=1; t.tm_wday=0; }
-    canvas.setFont(&FreeSans9pt7b);
+    canvas.setFont(&FreeSansBold9pt7b);
     int16_t cx=14; char nb[4];
     snprintf(nb,4,"%d",t.tm_mon+1);
     canvas.setCursor(cx,62); canvas.print(nb); cx=canvas.getCursorX()+2;
@@ -312,7 +330,7 @@ void drawScreen(){
       drawBig(tb,16,78);
       drawCN("℃",16+bigWidth(tb)+4,94);
       if(desc[0]) drawCN(desc,110,84);
-      canvas.setFont(&FreeSans9pt7b);
+      canvas.setFont(&FreeSansBold9pt7b);
       int16_t lx=160; char fl[8];
       drawCN("体感",lx,84);
       canvas.setCursor(lx+cnW("体感")+8,100);
@@ -343,7 +361,7 @@ void drawScreen(){
     canvas.drawFastHLine(14,168,372,GxEPD_BLACK);
 
     // 湿度/风速/空气质量 三等分
-    canvas.setFont(&FreeSans9pt7b);
+    canvas.setFont(&FreeSansBold9pt7b);
     char v[16];
     drawCN("湿度",20,176);
     canvas.setCursor(20+cnW("湿度")+4,192);
@@ -361,12 +379,12 @@ void drawScreen(){
     // 日出日落 + 世界时钟
     drawCN("日出",20,206); canvas.setCursor(20+cnW("日出")+4,222); canvas.print(sunrise);
     drawCN("日落",150,206); canvas.setCursor(150+cnW("日落")+4,222); canvas.print(sunset);
-    { const char* d = dailyQuote(); canvas.setFont(&FreeSans9pt7b); int16_t qx1,qy1; uint16_t qw,qh; canvas.getTextBounds(d,0,0,&qx1,&qy1,&qw,&qh); canvas.setCursor((400-qw)/2-qx1, 246); canvas.print(d); }
+    { const char* d = dailyQuote(); canvas.setFont(&FreeSansBold9pt7b); int16_t qx1,qy1; uint16_t qw,qh; canvas.getTextBounds(d,0,0,&qx1,&qy1,&qw,&qh); canvas.setCursor((400-qw)/2-qx1, 246); canvas.print(d); }
 
     canvas.drawFastHLine(14,256,372,GxEPD_BLACK);
 
     // 倒计时
-    canvas.setFont(&FreeSans9pt7b);
+    canvas.setFont(&FreeSansBold9pt7b);
     int16_t x=20; char rm[8];
     drawCN("距离",x,262); x+=cnW("距离")+2;
     drawCN("元旦",x,262); x+=cnW("元旦")+2;
@@ -689,15 +707,25 @@ void loop(){
   static bool wifiWasOk=false;
   if (wifiOk && !wifiWasOk){ wifiWasOk=true; fetchWeather(); fetchAir(); saveState(); drawScreen(); }
   if (!wifiOk) wifiWasOk=false;
+  static uint32_t lastNtp=0;
+  if(wifiOk&&millis()-lastNtp>=600000){lastNtp=millis();configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");}
+  // 校时/系统时间跳变后立刻重绘，避免联网后最长等一分钟才显示正确时间
+  if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){
+    if(!ntpDone){
+      ntpDone=true;
+      bool noBase=(clkBaseEpoch<=1700000000);
+      long jump=(long)(time(nullptr)-nowEpoch());
+      syncClockBase();
+      Serial.println("ntp synced");logLine("ntp synced");
+      if(noBase||jump>2||jump<-2){ time_t now=nowEpoch();struct tm t;localtime_r(&now,&t); lastRefreshMin=t.tm_hour*60+t.tm_min;colonOn=(t.tm_min%2==0);lastScreen=millis();drawScreen(); }
+    }
+  } else { ntpDone=false; }
+  { time_t sys=time(nullptr); long d=(long)(sys - nowEpoch()); if(d>2||d<-2){ syncClockBase(); if(!otaBusy){ time_t now=nowEpoch();struct tm t;localtime_r(&now,&t); lastRefreshMin=t.tm_hour*60+t.tm_min;colonOn=(t.tm_min%2==0);lastScreen=millis();drawScreen(); } } }
   if (!otaBusy && timeOk()) {
     time_t now = nowEpoch(); struct tm t; localtime_r(&now, &t);
     int bucket = t.tm_hour * 60 + t.tm_min;   // 每分钟只刷一次屏（原来每5秒刷一次，很费电）
-    if (bucket != lastRefreshMin) { lastRefreshMin = bucket; colonOn = (t.tm_min % 2 == 0); drawScreen(); }
-  } else if (millis() - lastScreen >= 60000) { lastScreen = millis(); drawScreen(); }
+    if (bucket != lastRefreshMin) { lastRefreshMin = bucket; colonOn = (t.tm_min % 2 == 0); lastScreen = millis(); drawScreen(); }
+  } else if (!otaBusy && millis() - lastScreen >= 60000) { lastScreen = millis(); drawScreen(); }
   if(!otaBusy && wifiOk && millis()-lastWeather>=900000){lastWeather=millis();fetchWeather();fetchAir();saveState();drawScreen();}
-  static uint32_t lastNtp=0;
-  if(wifiOk&&millis()-lastNtp>=600000){lastNtp=millis();configTime(TZ,0,"pool.ntp.org","ntp.aliyun.com");}
-  if(sntp_get_sync_status()==SNTP_SYNC_STATUS_COMPLETED){ if(!ntpDone){ntpDone=true;syncClockBase();Serial.println("ntp synced");logLine("ntp synced");} } else { ntpDone=false; }
-  { time_t sys=time(nullptr); long d=(long)(sys - nowEpoch()); if(d>2||d<-2) syncClockBase(); }
   delay(otaBusy ? 1 : 50);
 }

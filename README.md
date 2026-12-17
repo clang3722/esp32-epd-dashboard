@@ -1,6 +1,6 @@
 # ESP32 4.2" 电子纸智能桌面 · E-Paper Dashboard
 
-> **v1.2.0**
+> **v1.2.1**
 
 > 一块 4.2 寸、400×300 的黑白电子纸，接在 ESP32 上，显示时间、日期、农历、节气、天气、空气质量、日出日落、每日英文、倒计时，右上角还有一只会随时间换表情的大肥鱼。
 
@@ -66,10 +66,10 @@ arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32 firmware/epd_dashboa
 ```
 
 如果串口没有权限：`sudo chmod 666 /dev/ttyUSB0`。
-也可以直接刷 `release/epd_dashboard_v1.2.0.bin`：
+也可以直接刷 `release/epd_dashboard_v1.2.1.bin`：
 
 ```bash
-esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x10000 release/epd_dashboard_v1.2.0.bin
+esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x10000 release/epd_dashboard_v1.2.1.bin
 ```
 
 详细步骤见 `docs/flashing.md`。
@@ -91,7 +91,7 @@ esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x10000 release/epd_dash
 
 ```
 firmware/epd_dashboard/    主固件（Arduino sketch）+ 驱动/字库/数据头文件
-release/epd_dashboard_v1.2.0.bin  预编译固件（0x10000 烧录）
+release/epd_dashboard_v1.2.1.bin  预编译固件（0x10000 烧录）
 docs/                      详细文档（接线/烧录/网页/驱动笔记/字库/FAQ）
 tools/                     生成字库、农历表、表情位图的 Python 脚本
 examples/epd_verify/       SSD1619A 刷新验证程序

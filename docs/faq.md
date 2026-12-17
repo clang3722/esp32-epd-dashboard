@@ -55,5 +55,5 @@
 ## 烧录失败
 
 - `/dev/ttyUSB0` 权限：`sudo chmod 666 /dev/ttyUSB0`
-- `arduino-cli upload` 失败时改用 esptool 直接写 `release/epd_dashboard_v1.2.0.bin` 到 `0x10000`
+- `arduino-cli upload` 失败时改用 esptool 直接写 `release/epd_dashboard_v1.2.1.bin` 到 `0x10000`
 - 确保烧的是 app bin，不是 `merged.bin`
